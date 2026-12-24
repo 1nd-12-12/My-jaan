@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -71,8 +72,8 @@
       pointer-events: none;
       background: radial-gradient(
         circle at center,
-        rgba(0, 0, 0, 0) 62%,
-        rgba(0, 0, 0, 0.55) 100%
+        rgba(0, 0, 0, 0) 64%,
+        rgba(0, 0, 0, 0.52) 100%
       );
     }
   </style>
@@ -128,9 +129,9 @@
       canvas.width = W;
       canvas.height = H;
 
-      // Fine pixel grid so face shape, eyes, lips, flower & hand stay recognizable
-      const STEP_X = 8;
-      const STEP_Y = 9;
+      // Smooth high-density grid for natural likeness
+      const STEP_X = 6;
+      const STEP_Y = 7;
       const COLS = Math.floor(W / STEP_X);
       const ROWS = Math.floor(H / STEP_Y);
 
@@ -147,15 +148,21 @@
       let grid = [];
       let tick = 0;
 
-      function colorFromPixel(r, g, b, lum) {
+      function toneColor(r, g, b, lum, edge) {
         const isPinkTop = r > 155 && g < 95 && b < 135;
         const isFlower = r > 170 && b > 140 && g < 165 && lum > 0.45;
-        if (isFlower) return `rgb(255, 196, 224)`;
-        if (isPinkTop) return `rgb(${Math.min(255, Math.round(130 + lum * 125))}, ${Math.round(35 + lum * 75)}, ${Math.round(80 + lum * 95)})`;
-        if (lum < 0.25) return `rgb(125, 42, 74)`;
-        if (lum < 0.50) return `rgb(208, 118, 148)`;
-        if (lum < 0.75) return `rgb(244, 186, 204)`;
-        return `rgb(255, 245, 248)`;
+        if (isFlower) return edge > 0.22 ? "rgb(255, 224, 240)" : "rgb(245, 168, 206)";
+        if (isPinkTop) {
+          const pr = Math.min(255, Math.round(135 + lum * 120));
+          const pg = Math.round(36 + lum * 70);
+          const pb = Math.round(82 + lum * 90);
+          return `rgb(${pr}, ${pg}, ${pb})`;
+        }
+        if (edge > 0.28 && lum > 0.16) return "rgb(255, 244, 247)";
+        if (lum < 0.22) return "rgb(112, 34, 64)";
+        if (lum < 0.46) return "rgb(196, 102, 134)";
+        if (lum < 0.72) return "rgb(238, 174, 196)";
+        return "rgb(255, 244, 247)";
       }
 
       function buildPortrait(img) {
@@ -176,101 +183,125 @@
         sCtx.drawImage(img, sx, sy, sw, sh, 0, 0, COLS, ROWS);
 
         const data = sCtx.getImageData(0, 0, COLS, ROWS).data;
-        grid = new Array(COLS * ROWS);
+        const lumMap = new Float32Array(COLS * ROWS);
 
+        for (let r = 0; r < ROWS; r++) {
+          for (let c = 0; c < COLS; c++) {
+            const idx = (r * COLS + c) * 4;
+            let lum = (0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]) / 255;
+            const dx = c / COLS - 0.5;
+            const dy = r / ROWS - 0.45;
+            if (Math.hypot(dx, dy) > 0.56 && lum > 0.65) lum *= 0.18;
+            lum = Math.max(0, Math.min(1, (lum - 0.34) * 1.55 + 0.34));
+            lumMap[r * COLS + c] = lum;
+          }
+        }
+
+        grid = new Array(COLS * ROWS);
         oCtx.fillStyle = "#000000";
         oCtx.fillRect(0, 0, W, H);
         oCtx.textBaseline = "middle";
         oCtx.textAlign = "left";
 
-        // 1. Draw dense micro-text luminance map (keeps exact likeness)
+        // Smooth text-mosaic pass using words/chunks
         for (let r = 0; r < ROWS; r++) {
           let c = 0;
-          let langIdx = (r * 5) % LANGUAGES_60.length;
+          let langIdx = (r * 3) % LANGUAGES_60.length;
           while (c < COLS) {
-            const idx = (r * COLS + c) * 4;
-            const red = data[idx], green = data[idx + 1], blue = data[idx + 2];
-            let lum = (0.299 * red + 0.587 * green + 0.114 * blue) / 255;
+            const i = r * COLS + c;
+            const pIdx = i * 4;
+            const red = data[pIdx], green = data[pIdx + 1], blue = data[pIdx + 2];
+            const lum = lumMap[i];
 
-            // Keep subject clearly separated from bright wall background
-            const edgeDist = Math.hypot((c / COLS) - 0.5, (r / ROWS) - 0.45);
-            if (edgeDist > 0.56 && lum > 0.65) lum *= 0.22;
+            const lRight = c + 1 < COLS ? lumMap[i + 1] : lum;
+            const lDown = r + 1 < ROWS ? lumMap[i + COLS] : lum;
+            const edge = Math.hypot(lum - lRight, lum - lDown);
 
-            lum = Math.max(0, Math.min(1, (lum - 0.35) * 1.65 + 0.35));
             const phrase = LANGUAGES_60[langIdx % LANGUAGES_60.length];
-            const span = Math.max(2, Math.min(6, Math.ceil(phrase.length * 0.45)));
+            // Keep chunks short on edges so eyes, lips & flower stay crisp
+            const span = edge > 0.20 ? 1 : Math.max(2, Math.min(4, Math.ceil(phrase.length * 0.28)));
 
-            const cell = { r, c, x: c * STEP_X, y: r * STEP_Y + STEP_Y / 2, red, green, blue, lum, langIdx, span };
+            const cell = {
+              r, c,
+              x: c * STEP_X,
+              y: r * STEP_Y + STEP_Y / 2,
+              red, green, blue, lum, edge,
+              langIdx, span
+            };
+
             for (let k = 0; k < span && c + k < COLS; k++) {
               grid[r * COLS + (c + k)] = cell;
             }
 
-            if (lum > 0.10) {
-              drawMicroPhrase(oCtx, cell, STEP_X * span);
+            if (lum > 0.08 || edge > 0.16) {
+              drawChunk(oCtx, cell, STEP_X * span);
             }
+
             c += span;
             langIdx = (langIdx + 1) % LANGUAGES_60.length;
           }
         }
 
-        // 2. Overlay readable "I LOVE YOU" & native script ribbons along contours
+        // Subtle "I LOVE YOU" & native script contour accents (no blocky patches)
         oCtx.save();
-        oCtx.globalAlpha = 0.42;
-        for (let r = 4; r < ROWS - 4; r += 5) {
-          for (let c = 2; c < COLS - 14; c += 14) {
+        oCtx.globalAlpha = 0.24;
+        for (let r = 6; r < ROWS - 6; r += 10) {
+          for (let c = 4; c < COLS - 18; c += 22) {
             const cell = grid[r * COLS + c];
-            if (!cell || cell.lum < 0.24) continue;
-            const phrase = (c + r) % 7 === 0 ? "I LOVE YOU" : LANGUAGES_60[(r * 3 + c) % LANGUAGES_60.length];
-            oCtx.font = `600 8.5px system-ui, -apple-system, "Noto Sans Devanagari", "Noto Sans Arabic", "Noto Sans CJK SC", sans-serif`;
-            oCtx.fillStyle = colorFromPixel(cell.red, cell.green, cell.blue, cell.lum);
-            oCtx.fillText(phrase, c * STEP_X, r * STEP_Y + STEP_Y / 2);
+            if (!cell || cell.lum < 0.34 || cell.edge > 0.24) continue;
+            const text = (r + c) % 2 === 0 ? "I LOVE YOU" : LANGUAGES_60[(r * 5 + c) % LANGUAGES_60.length];
+            oCtx.font = "600 7.5px system-ui, -apple-system, \"Noto Sans Devanagari\", \"Noto Sans Arabic\", \"Noto Sans CJK SC\", sans-serif";
+            oCtx.fillStyle = toneColor(cell.red, cell.green, cell.blue, cell.lum, cell.edge);
+            oCtx.fillText(text, c * STEP_X, r * STEP_Y + STEP_Y / 2);
           }
         }
         oCtx.restore();
 
         ctx.drawImage(offCanvas, 0, 0);
-        requestAnimationFrame(animateSubtleCycle);
+        requestAnimationFrame(animateCycle);
       }
 
-      function drawMicroPhrase(targetCtx, cell, maxW) {
+      function drawChunk(targetCtx, cell, maxW) {
         const phrase = LANGUAGES_60[cell.langIdx % LANGUAGES_60.length];
-        const fontSize = (6.2 + cell.lum * 3.1).toFixed(1);
-        targetCtx.font = `${cell.lum > 0.58 ? "700" : "500"} ${fontSize}px system-ui, -apple-system, "Noto Sans Devanagari", "Noto Sans Arabic", "Noto Sans CJK SC", sans-serif`;
-        targetCtx.fillStyle = colorFromPixel(cell.red, cell.green, cell.blue, cell.lum);
+        const text = cell.span === 1 ? phrase[cell.c % phrase.length] || "♥" : phrase;
+        const size = (5.4 + cell.lum * 2.4).toFixed(1);
 
-        const w = targetCtx.measureText(phrase).width;
+        targetCtx.font = `${cell.lum > 0.58 ? "700" : "500"} ${size}px system-ui, -apple-system, "Noto Sans Devanagari", "Noto Sans Arabic", "Noto Sans CJK SC", sans-serif`;
+        targetCtx.fillStyle = toneColor(cell.red, cell.green, cell.blue, cell.lum, cell.edge);
+
+        const w = targetCtx.measureText(text).width;
         targetCtx.save();
         if (w > maxW && w > 0) {
           targetCtx.translate(cell.x, cell.y);
           targetCtx.scale(maxW / w, 1);
-          targetCtx.fillText(phrase, 0, 0);
+          targetCtx.fillText(text, 0, 0);
         } else {
-          targetCtx.fillText(phrase, cell.x, cell.y);
+          targetCtx.fillText(text, cell.x, cell.y);
         }
         targetCtx.restore();
       }
 
       let lastAnim = 0;
-      function animateSubtleCycle(now) {
-        if (now - lastAnim > 180 && grid.length > 0) {
+      function animateCycle(now) {
+        if (now - lastAnim > 220 && grid.length > 0) {
           lastAnim = now;
-          for (let i = 0; i < 24; i++) {
-            const idx = (tick * 37 + i * 193) % grid.length;
+          for (let i = 0; i < 18; i++) {
+            const idx = (tick * 41 + i * 211) % grid.length;
             const cell = grid[idx];
-            if (!cell || cell.lum < 0.22) continue;
+            if (!cell || cell.lum < 0.25 || cell.edge > 0.26) continue;
             cell.langIdx = (cell.langIdx + 1) % LANGUAGES_60.length;
             const boxW = STEP_X * cell.span;
             oCtx.fillStyle = "#000000";
-            oCtx.fillRect(cell.x, cell.y - STEP_Y / 2, boxW + 2, STEP_Y);
-            drawMicroPhrase(oCtx, cell, boxW);
-            ctx.drawImage(offCanvas, cell.x, cell.y - STEP_Y / 2, boxW + 2, STEP_Y, cell.x, cell.y - STEP_Y / 2, boxW + 2, STEP_Y);
+            oCtx.fillRect(cell.x, cell.y - STEP_Y / 2, boxW + 1, STEP_Y);
+            drawChunk(oCtx, cell, boxW);
+            ctx.drawImage(offCanvas, cell.x, cell.y - STEP_Y / 2, boxW + 1, STEP_Y, cell.x, cell.y - STEP_Y / 2, boxW + 1, STEP_Y);
           }
           tick++;
         }
-        requestAnimationFrame(animateSubtleCycle);
+        requestAnimationFrame(animateCycle);
       }
 
-      // Zoom & Pan
+      // Smooth Zoom & Pan
       let scale = 1, tx = 0, ty = 0;
       const MIN_SCALE = 1, MAX_SCALE = 12;
       let isDragging = false, startX = 0, startY = 0;
@@ -346,4 +377,3 @@
   </script>
 </body>
 </html>
-
